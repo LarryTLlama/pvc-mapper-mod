@@ -137,7 +137,7 @@ public class MapperCmdHandler {
                                 int z = IntegerArgumentType.getInteger(context, "z");
                                 String dimension = StringArgumentType.getString(context, "dimension");
                                 PVCMapperModClient.setScreenOnNextTick(modclient.fsm, () -> {
-                                    modclient.fsm.currentDimension = dimension;
+                                    modclient.fsm.viewedTileset = dimension;
                                     modclient.fsm.navToCoords(x, z);
                                 });
                                 return 1;
