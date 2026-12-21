@@ -38,6 +38,7 @@ public class ClothConfigScreen extends Screen {
     private BooleanListEntry t2TileUploads;
     private StringListEntry t2maptoken;
     private BooleanListEntry debugMode;
+    private BooleanListEntry enableCieloMap;
     private BooleanListEntry showNetworkLines;
     private StringListEntry mapTileSource;
     private IntegerSliderEntry miniMapZoom;
@@ -75,6 +76,7 @@ public class ClothConfigScreen extends Screen {
             sp.t2TileUploads = this.t2TileUploads.getValue();
             sp.t2maptoken = this.t2maptoken.getValue();
             sp.debugMode = this.debugMode.getValue();
+            sp.enableCieloMap = this.enableCieloMap.getValue();
             sp.hideMinimapNetworks = !this.showNetworkLines.getValue();
             sp.orwellMeter = this.orwellMeter.getValue();
             sp.showWelcomePopup = this.showWelcomePopup.getValue();
@@ -302,6 +304,12 @@ public class ClothConfigScreen extends Screen {
         .build();
         miscSettings.addEntry(this.showInOtherPlaces);
         
+        this.enableCieloMap = entryBuilder.startBooleanToggle(Component.literal("Cielo Map (Experimental)"), sp.enableCieloMap)
+        .setDefaultValue(false)
+        .setTooltip(Component.literal("Enables experiments with ways to show the Cielo map."))
+        .build();
+        miscSettings.addEntry(this.enableCieloMap);
+
         this.debugMode = entryBuilder.startBooleanToggle(Component.literal("Debug Mode"), sp.debugMode)
         .setDefaultValue(false)
         .setTooltip(Component.literal("Adds extra logging in the console."))

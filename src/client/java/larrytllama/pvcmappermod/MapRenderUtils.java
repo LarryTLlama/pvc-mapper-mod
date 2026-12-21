@@ -9,6 +9,7 @@ import net.minecraft.client.gui.GuiGraphics;
 
 import java.awt.geom.Line2D;
 import java.awt.geom.Rectangle2D;
+import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.gui.screens.inventory.tooltip.TooltipRenderUtil;
 import net.minecraft.client.Minecraft;
@@ -74,15 +75,15 @@ public class MapRenderUtils {
      * Safely handles negative coordinate integer division mapping.
      */
     public static int worldToTileCoordinate(double worldCoord, int tileSize) {
-        return (int) Math.floorDiv((long) worldCoord, tileSize);
+        return (int) Math.floor(worldCoord / (double) tileSize);
     }
 
     /**
      * Converts a raw world coordinate to the local pixel offset inside its map tile.
      * Safely handles negative coordinate modulo wrapping.
      */
-    public static int worldToLocalTileCoordinate(double worldCoord, int tileSize) {
-        return (int) Math.floorMod((long) worldCoord, tileSize);
+    public static double worldToLocalTileCoordinate(double worldCoord, int tileSize) {
+        return worldCoord - (Math.floor(worldCoord / (double) tileSize) * tileSize);
     }
 
     // Improved drawLine
@@ -206,6 +207,245 @@ public class MapRenderUtils {
         context.pose().translate(-4.5f, -8.0f);
         context.blit(RenderPipelines.GUI_TEXTURED, TARGET_POINT.get(), 0, 0, 0, 0, 8, 8, 8, 8);
         context.pose().popMatrix();
+    }
+
+    public static final String OVERWORLD = "overworld";
+    public static final String NETHER = "the_nether";
+    public static final String END = "the_end";
+    public static final String SIFT = "the_sift";
+
+    public static final String WORLD_MONDO = "Mondo";
+    public static final String WORLD_TERRA2 = "Terra2";
+    public static final String WORLD_CIELO = "Cielo";
+    public static final String WORLD_QUEUE = "Queue";
+    public static final String DEFAULT_TILESET = "minecraft_overworld";
+
+    public static final double OVERWORLD_BLOCKS_PER_NETHER = 8.0;
+
+    public record DimensionConfig(
+        String type,
+        String tileset,
+        String altTileset,
+        double scaleToOverworld,
+        String linkedType
+    ) {}
+
+    public record WorldConfig(
+        String name,
+        boolean selectableInMapViewer,
+        List<DimensionConfig> dimensions
+    ) {}
+
+    public static String currentWorld = WORLD_MONDO;
+
+    // TODO: Populate WORLDS from a server API instead of hardcoding worlds and tilesets
+    public static final List<WorldConfig> WORLDS = List.of(
+        new WorldConfig(WORLD_MONDO, true, List.of(
+            new DimensionConfig(OVERWORLD, DEFAULT_TILESET, null, 1.0, NETHER),
+            new DimensionConfig(NETHER, "minecraft_the_nether", null, OVERWORLD_BLOCKS_PER_NETHER, OVERWORLD),
+            new DimensionConfig(END, null, null, 1.0, null)
+        )),
+        new WorldConfig(WORLD_TERRA2, true, List.of(
+            new DimensionConfig(OVERWORLD, "minecraft_terra2", "minecraft_terra2_night", 1.0, NETHER),
+            new DimensionConfig(NETHER, null, null, OVERWORLD_BLOCKS_PER_NETHER, OVERWORLD),
+            new DimensionConfig(END, null, null, 1.0, null),
+            new DimensionConfig(SIFT, null, null, 1.0, null)
+        )),
+        new WorldConfig(WORLD_CIELO, true, List.of(
+            new DimensionConfig(OVERWORLD, "minecraft_superiorworld", null, 1.0, NETHER),
+            new DimensionConfig(NETHER, null, null, OVERWORLD_BLOCKS_PER_NETHER, OVERWORLD)
+        )),
+        new WorldConfig(WORLD_QUEUE, false, List.of(
+            new DimensionConfig(OVERWORLD, null, null, 1.0, null)
+        ))
+    );
+
+    public static WorldConfig getWorldConfig(String worldOrTileset) {
+        if (worldOrTileset != null) {
+            for (WorldConfig worldConfig : WORLDS) {
+                if (worldConfig.name().equals(worldOrTileset)) return worldConfig;
+                for (DimensionConfig dimensionConfig : worldConfig.dimensions()) {
+                    if (worldOrTileset.equals(dimensionConfig.tileset()) || worldOrTileset.equals(dimensionConfig.altTileset())) {
+                        return worldConfig;
+                    }
+                }
+            }
+        }
+        return WORLDS.get(0);
+    }
+
+    public static String getWorldName(String worldOrTileset) {
+        return getWorldConfig(worldOrTileset).name();
+    }
+
+    // a mappable world is any world that has a tileset and we want in the viewer
+    // (not queue and cielo for now)
+    public static List<String> getMappableWorlds() {
+        List<String> list = new ArrayList<>();
+        for (WorldConfig worldConfig : WORLDS) {
+            if (worldConfig.selectableInMapViewer() && !getWorldTilesets(worldConfig.name()).isEmpty()) {
+                list.add(worldConfig.name());
+            }
+        }
+        return list;
+    }
+
+    private static boolean isTilesetAvailable(WorldConfig worldConfig, DimensionConfig dimensionConfig) {
+        if (dimensionConfig.tileset() == null) return false;
+        if (worldConfig.name().equals(WORLD_CIELO) && !SettingsProvider.getInstance().enableCieloMap) {
+            return false;
+        }
+        return true;
+    }
+
+    public static List<String> getAllTilesets() {
+        List<String> list = new ArrayList<>();
+        for (WorldConfig worldConfig : WORLDS) {
+            for (DimensionConfig dimensionConfig : worldConfig.dimensions()) {
+                if (isTilesetAvailable(worldConfig, dimensionConfig)) {
+                    list.add(dimensionConfig.tileset());
+                }
+            }
+        }
+        return list;
+    }
+
+    public static List<String> getWorldTilesets(String world) {
+        WorldConfig worldConfig = getWorldConfig(world);
+        List<String> list = new ArrayList<>();
+        for (DimensionConfig dimensionConfig : worldConfig.dimensions()) {
+            if (isTilesetAvailable(worldConfig, dimensionConfig)) {
+                list.add(dimensionConfig.tileset());
+            }
+        }
+        return list;
+    }
+
+    public static String getDimensionType(String dimension) {
+        if (dimension == null) return OVERWORLD;
+        for (WorldConfig worldConfig : WORLDS) {
+            for (DimensionConfig dimensionConfig : worldConfig.dimensions()) {
+                if (dimension.equals(dimensionConfig.type()) || dimension.equals(dimensionConfig.tileset()) || dimension.equals(dimensionConfig.altTileset())) {
+                    return dimensionConfig.type();
+                }
+            }
+        }
+        if (dimension.startsWith("minecraft_")) {
+            return dimension.substring("minecraft_".length());
+        }
+        return "unknown";
+    }
+
+    public static DimensionConfig getDimensionConfig(String world, String dimension) {
+        WorldConfig worldConfig = getWorldConfig(world);
+        String type = getDimensionType(dimension);
+        for (DimensionConfig dimensionConfig : worldConfig.dimensions()) {
+            if (dimensionConfig.type().equals(type)) {
+                return dimensionConfig;
+            }
+        }
+        return worldConfig.dimensions().get(0);
+    }
+
+    public static String getActiveTileset(String world, String dimension) {
+        WorldConfig worldConfig = getWorldConfig(world);
+        DimensionConfig dimensionConfig = getDimensionConfig(worldConfig.name(), dimension);
+        if (isTilesetAvailable(worldConfig, dimensionConfig)) {
+            return dimensionConfig.tileset();
+        }
+        // Dimensions without their own tileset fall back to their world's Overworld tileset if mapped
+        for (DimensionConfig candidate : worldConfig.dimensions()) {
+            if (candidate.type().equals(OVERWORLD) && isTilesetAvailable(worldConfig, candidate)) {
+                return candidate.tileset();
+            }
+        }
+        return null;
+    }
+
+    public static double getDimensionScale(String playerWorld, String playerDimension, String mapTileset) {
+        if (playerWorld == null || playerDimension == null || mapTileset == null) return 0.0;
+
+        WorldConfig playerWorldConfig = getWorldConfig(playerWorld);
+        WorldConfig mapWorldConfig = getWorldConfig(mapTileset);
+        if (!playerWorldConfig.name().equals(mapWorldConfig.name())) {
+            return 0.0; // Different worlds never project onto each other
+        }
+
+        DimensionConfig playerDimensionConfig = getDimensionConfig(playerWorldConfig.name(), playerDimension);
+        DimensionConfig mapDimensionConfig = getDimensionConfig(mapWorldConfig.name(), mapTileset);
+
+        if (playerDimensionConfig.type().equals(mapDimensionConfig.type())) return 1.0;
+
+        if (mapDimensionConfig.scaleToOverworld() > 0.0) {
+            return playerDimensionConfig.scaleToOverworld() / mapDimensionConfig.scaleToOverworld();
+        }
+        return 1.0;
+    }
+
+    public static double getDimensionScale(String playerDimension, String mapTileset) {
+        if (playerDimension == null || mapTileset == null) return 0.0;
+        return getDimensionScale(getWorldName(playerDimension), playerDimension, mapTileset);
+    }
+
+    // Nether is 8x smaller than Overworld, so 3 zoom steps (2^3 = 8) keeps the view matched
+    public static int getDimensionZoomOffset(String dimension) {
+        return getDimensionType(dimension).equals(NETHER) ? 3 : 0;
+    }
+
+    public static String prettyDimensionType(String dimension) {
+        switch (getDimensionType(dimension)) {
+            case NETHER:    return "Nether";
+            case END:       return "End";
+            case SIFT:      return "Sift";
+            case OVERWORLD: return "Overworld";
+            default:        return "Other";
+        }
+    }
+
+    public static String prettyDimensionName(String world, String dimensionType) {
+        String prettyType = prettyDimensionType(dimensionType);
+        if (world != null && world.equals(WORLD_MONDO)) {
+            return prettyType;
+        }
+        if (dimensionType != null && dimensionType.equals(OVERWORLD)) {
+            return world;
+        }
+        return world + " " + prettyType;
+    }
+
+    public static String prettyDimensionName(String dimension) {
+        if (dimension == null) return "Unknown World";
+        return prettyDimensionName(getWorldName(dimension), getDimensionType(dimension));
+    }
+
+    public static String getTileUrl(String baseSource, String tileset, boolean useDarkTiles, int zoom, int tileX, int tileZ) {
+        if (tileset == null) tileset = DEFAULT_TILESET;
+        String resolvedTileset = tileset;
+        if (useDarkTiles) {
+            WorldConfig worldConfig = getWorldConfig(tileset);
+            for (DimensionConfig dimensionConfig : worldConfig.dimensions()) {
+                if (tileset.equals(dimensionConfig.tileset()) && dimensionConfig.altTileset() != null) {
+                    resolvedTileset = dimensionConfig.altTileset();
+                    break;
+                }
+            }
+        }
+        return String.format("%s%s/%d/%d_%d.png", baseSource, resolvedTileset, zoom, tileX, tileZ);
+    }
+
+    public static String getCurrentTileset() {
+        if (isInQueue()) return null;
+        if (Minecraft.getInstance().level == null) return DEFAULT_TILESET;
+        String dimensionPath = CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath();
+        return getActiveTileset(currentWorld, dimensionPath);
+    }
+
+    public static boolean isInQueue() {
+        return currentWorld.equals(WORLD_QUEUE);
+    }
+
+    public static boolean isInTerra2() {
+        return currentWorld.equals(WORLD_TERRA2);
     }
 }
 
