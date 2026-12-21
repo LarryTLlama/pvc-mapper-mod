@@ -101,6 +101,8 @@ public class PVCMapperModClient implements ClientModInitializer {
     private static boolean seenMainMenu = false;
 
     private float inLevelTicks = 0;
+    private String pendingQueueWorld = null;
+    private String joinedWorld = MapRenderUtils.WORLD_MONDO;
     private int terra2BatchTicks = 0;
     private static final int TERRA2_BATCH_TICKS = 30 * 20; // 30s at 20tps
     private static final int AREA_BORDER_CHECK_TICKS = 20; 
@@ -176,7 +178,7 @@ public class PVCMapperModClient implements ClientModInitializer {
         this.t2mu = new Terra2MapUpload();
         // (ClientLevel, LevelChunk)
         ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
-            if(sp.t2TileUploads && isInPVC() && minimap.isInTerra2 && CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath() == "overworld") {  
+            if(sp.t2TileUploads && isInPVC() && MapRenderUtils.isInTerra2() && CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath().equals(MapRenderUtils.OVERWORLD)) {  
                 pfu.publishTerra2Chunk(t2mu.getChunkData(chunk), sp.t2maptoken);
             }
         });
@@ -229,7 +231,7 @@ public class PVCMapperModClient implements ClientModInitializer {
         scheduler.scheduleAtFixedRate(() -> {
             if(sp.collectData) {
                 CompletableFuture.runAsync(() -> {
-                    if(this.minimap.isInQueue || this.minimap.isInTerra2 || this.minimap.isLoadingIn || !this.isInPVC) return; // I love when borrowing old code just works <3
+                    if(!this.isInPVC || this.minimap.isLoadingIn || !MapRenderUtils.currentWorld.equals(MapRenderUtils.WORLD_MONDO)) return; // I love when borrowing old code just works <3
                     String jsonString = "[";
                     ClientPacketListener connection = Minecraft.getInstance().getConnection();
                     if(connection == null) return;
@@ -366,35 +368,48 @@ public class PVCMapperModClient implements ClientModInitializer {
                     //?}
                     getTabList();
                 
+                String previousWorld = MapRenderUtils.currentWorld;
+
                 // Check against IP if in server
                 if( Minecraft.getInstance().getConnection().getServerData() != null && 
                     Minecraft.getInstance().getConnection().getServerData().ip.contains("peacefulvanilla.club")) { // Just in case they change the subdomain
                     // If null, we're in Terra2
                     if(((TabListMixin) tabList).getHeader() == null || ((TabListMixin) tabList).getFooter() == null) {
-                        minimap.isInTerra2 = true;
-                        minimap.isInQueue = false;
-                    // Missing footer text, in Queue
-                    } else if(!((TabListMixin) tabList).getFooter().getString().contains("Visit the website for more info")) {
-                        minimap.isInQueue = true;
-                        minimap.isInTerra2 = false;
-                    // None of the above, in Mondo
+                        MapRenderUtils.currentWorld = MapRenderUtils.WORLD_TERRA2;
                     } else {
-                        minimap.isInQueue = false;
-                        minimap.isInTerra2 = false;
+                        String footerText = ((TabListMixin) tabList).getFooter().getString();
+                        // Missing footer text, in Queue
+                        if (!footerText.contains("Visit the website for more info")) {
+                            MapRenderUtils.currentWorld = MapRenderUtils.WORLD_QUEUE;
+                            if (footerText.startsWith(MapRenderUtils.WORLD_CIELO)) {
+                                pendingQueueWorld = MapRenderUtils.WORLD_CIELO;
+                            } else if (footerText.startsWith(MapRenderUtils.WORLD_TERRA2)) {
+                                pendingQueueWorld = MapRenderUtils.WORLD_TERRA2;
+                            } else if (footerText.startsWith(MapRenderUtils.WORLD_MONDO)) {
+                                pendingQueueWorld = MapRenderUtils.WORLD_MONDO;
+                            }
+                        // Otherwise keep the world we transferred into (Mondo by default, or Cielo from Queue)
+                        } else {
+                            MapRenderUtils.currentWorld = joinedWorld;
+                        }
                     }
                     isInPVC = true;
                 } else {
                     // Just assume they want mondo, I don't care lol
-                    minimap.isInQueue = false;
-                    minimap.isInTerra2 = false;
+                    MapRenderUtils.currentWorld = MapRenderUtils.WORLD_MONDO;
                     isInPVC = false; // Prevent sending ranks when not in server
                 }
                 minimap.isLoadingIn = false;
+
+                if (!previousWorld.equals(MapRenderUtils.currentWorld)) {
+                    insideIDs.clear();
+                }
             } 
             if(inLevelTicks % AREA_BORDER_CHECK_TICKS == 0) {
                 // Update less! :)
                 if (Minecraft.getInstance().player == null || Minecraft.getInstance().level == null) return;
-                if (this.minimap.isInQueue || this.minimap.isLoadingIn || "minecraft_unknown_world".equals(minimap.getDimensionNID())) {
+                String currentTileset = MapRenderUtils.getCurrentTileset();
+                if (MapRenderUtils.isInQueue() || this.minimap.isLoadingIn || currentTileset == null) {
                     insideIDs.clear();
                     return;
                 }
@@ -405,7 +420,7 @@ public class PVCMapperModClient implements ClientModInitializer {
                 // Start up area popups
                 for (int i = 0; i < this.shortAreas.length; i++) {
                     if (
-                        this.shortAreas[i].dimension.equals(minimap.getDimensionNID()) &&
+                        this.shortAreas[i].dimension.equals(currentTileset) &&
                         this.shortAreas[i].maxX > x &&
                         this.shortAreas[i].maxY > z &&
                         this.shortAreas[i].minX < x &&
@@ -424,13 +439,18 @@ public class PVCMapperModClient implements ClientModInitializer {
             }
         });
         ClientPlayConnectionEvents.JOIN.register((a, b, c) -> {
-            minimap.isInQueue = false;
-            minimap.isInTerra2 = false;
+            joinedWorld = pendingQueueWorld != null ? pendingQueueWorld : MapRenderUtils.WORLD_MONDO;
+            pendingQueueWorld = null;
+            MapRenderUtils.currentWorld = joinedWorld;
             minimap.isLoadingIn = true;
+            inLevelTicks = 0;
             insideIDs.clear();
             pfu.startUpdates(); // TODO: Renable when in PVC
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            pendingQueueWorld = null;
+            joinedWorld = MapRenderUtils.WORLD_MONDO;
+            MapRenderUtils.currentWorld = MapRenderUtils.WORLD_MONDO;
             insideIDs.clear();
             pfu.stopUpdates();
         });
@@ -448,6 +468,21 @@ public class PVCMapperModClient implements ClientModInitializer {
             if (Minecraft.getInstance().player == null) return true;
             String text = message.getString();
             if(text.trim().length() == 0) return false;
+            if (text.contains("[PVC QUEUE] Connecting ")) {
+                String playerName = Minecraft.getInstance().player.getGameProfile().name();
+                String prefix = "Connecting " + playerName + " to ";
+                int index = text.indexOf(prefix);
+                if (index != -1) {
+                    String destination = text.substring(index + prefix.length()).replace(".", "").trim();
+                    if (destination.equalsIgnoreCase(MapRenderUtils.WORLD_CIELO)) {
+                        pendingQueueWorld = MapRenderUtils.WORLD_CIELO;
+                    } else if (destination.equalsIgnoreCase(MapRenderUtils.WORLD_TERRA2)) {
+                        pendingQueueWorld = MapRenderUtils.WORLD_TERRA2;
+                    } else if (destination.equalsIgnoreCase(MapRenderUtils.WORLD_MONDO)) {
+                        pendingQueueWorld = MapRenderUtils.WORLD_MONDO;
+                    }
+                }
+            }
             boolean isOtherPlayerMention = this.isOtherPlayerMention(text);
             boolean isBotMsg = false;
             for (int i = 0; i < orwellMessagePrefixes.length; i++) {
@@ -527,7 +562,7 @@ public class PVCMapperModClient implements ClientModInitializer {
                         new HoverEvent.ShowText(Component.empty()
                             .append(Component.literal(foundplayer.name).withStyle(Style.EMPTY.withBold(true)))
                             .append(Component.literal( (foundplayer.nickname!=null?" ("+foundplayer.nickname+")":"") + "\n" ).setStyle(Style.EMPTY.withColor(ChatFormatting.GRAY)))
-                            .append(Component.literal(String.format("%d, %d, %d in %s\n",foundplayer.x,foundplayer.y,foundplayer.z, minimap.prettyDimensionName(foundplayer.world))))
+                            .append(Component.literal(String.format("%d, %d, %d in %s\n",foundplayer.x,foundplayer.y,foundplayer.z, MapRenderUtils.prettyDimensionName(foundplayer.world))))
                             .append(Component.literal(
                                 foundplayer.isAFK 
                                 ? String.format("AFK for %d mins", (Instant.now().toEpochMilli() - Instant.parse(foundplayer.afksince).toEpochMilli()) / 60000)
