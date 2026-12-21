@@ -47,6 +47,7 @@ public class SettingsProvider {
     public boolean t2TileUploads = false;
     
     public boolean debugMode = false;
+    public boolean enableCieloMap = false;
     
     public boolean hideMinimapNetworks = false;
 
@@ -99,6 +100,7 @@ public class SettingsProvider {
                 t2TileUploads = settingsFromFile.t2TileUploads;
                 if(settingsFromFile.t2maptoken != null) t2maptoken = settingsFromFile.t2maptoken;
                 debugMode = settingsFromFile.debugMode;
+                enableCieloMap = settingsFromFile.enableCieloMap;
                 hideMinimapNetworks = settingsFromFile.hideMinimapNetworks;
                 if(settingsFromFile.orwellMeter != null) orwellMeter = settingsFromFile.orwellMeter;
                 showWelcomePopup = settingsFromFile.showWelcomePopup;
@@ -147,6 +149,7 @@ public class SettingsProvider {
         settingsToSet.t2TileUploads = t2TileUploads;
         settingsToSet.t2maptoken = t2maptoken;
         settingsToSet.debugMode = debugMode;
+        settingsToSet.enableCieloMap = enableCieloMap;
         settingsToSet.hideMinimapNetworks = hideMinimapNetworks;
         settingsToSet.orwellMeter = orwellMeter;
         settingsToSet.showWelcomePopup = showWelcomePopup;
@@ -188,6 +191,7 @@ class SettingsJSON {
     boolean t2TileUploads = false;
     String t2maptoken = "";
     boolean debugMode = false;
+    boolean enableCieloMap = false;
     boolean hideMinimapNetworks = false;
     OrwellianMeter orwellMeter = OrwellianMeter.SMART;
     boolean showWelcomePopup = true;

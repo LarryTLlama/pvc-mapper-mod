@@ -81,6 +81,11 @@ public class FullScreenMap extends Screen {
     }
 
     public void navToCoords(double worldX, double worldZ) {
+        // switch to the right map first
+        if (viewedTileset != null) {
+            viewedWorld = MapRenderUtils.getWorldName(viewedTileset);
+        }
+        updateDimensionButtons();
         navToCoords(worldX, worldZ, false);
     }
 
@@ -104,8 +109,28 @@ public class FullScreenMap extends Screen {
     }
 
     private void navToPlayer(boolean animate) {
-        if (minecraft.player == null) return;
-        navToCoords(minecraft.player.getX(), minecraft.player.getZ(), animate);
+        if (minecraft.player == null || minecraft.level == null || MapRenderUtils.isInQueue()) return;
+
+        String actualTileset = MapRenderUtils.getCurrentTileset();
+        boolean switchedMap = !java.util.Objects.equals(viewedTileset, actualTileset)
+                || !viewedWorld.equals(MapRenderUtils.currentWorld);
+        if (switchedMap) {
+            String oldTileset = viewedTileset;
+            viewedWorld = MapRenderUtils.currentWorld;
+            viewedTileset = actualTileset;
+            updateDimensionButtons();
+            if (viewedTileset != null && oldTileset != null) {
+                int zoomDelta = MapRenderUtils.getDimensionZoomOffset(viewedTileset) - MapRenderUtils.getDimensionZoomOffset(oldTileset);
+                zoomlevel = Math.max(minZoomLevel, Math.min(maxZoomLevel, zoomlevel + zoomDelta));
+            }
+        }
+
+        // Still switch world/buttons before returning so empty dimensions still show something
+        if (viewedTileset == null) return;
+        String playerDimension = CompatUtils.getIdentifier(minecraft.level.dimension()).getPath();
+        double dimensionScale = MapRenderUtils.getDimensionScale(MapRenderUtils.currentWorld, playerDimension, viewedTileset);
+        // Skip smooth pan when switching tilesets
+        navToCoords(minecraft.player.getX() * dimensionScale, minecraft.player.getZ() * dimensionScale, animate && !switchedMap);
     }
 
     @Override
@@ -207,6 +232,7 @@ public class FullScreenMap extends Screen {
 
     // On mouse move, we'll check for new tiles
     private void onMouseMove(double mouseX, double mouseY) {
+        if (viewedTileset == null) return;
         int renderZoom = Math.min(8, zoomlevel);
         int renderTileSize = 1 << (17 - renderZoom);
         int tilesize = 1 << (17 - zoomlevel);
@@ -215,7 +241,7 @@ public class FullScreenMap extends Screen {
         double worldTop = z;
         double worldRight = x + (this.width / scale);
         double worldBottom = z + (this.height / scale);
-        String dimension = "" + currentDimension;
+        String dimension = viewedTileset;
         // Figure out tile no. at top left/bottom right
         int topLeftTileX = MapRenderUtils.worldToTileCoordinate(worldLeft, renderTileSize) - 1;
         int topLeftTileZ = MapRenderUtils.worldToTileCoordinate(worldTop, renderTileSize) - 1;
@@ -224,13 +250,11 @@ public class FullScreenMap extends Screen {
 
         int thisZoomLevel = zoomlevel;
         for (int iX = topLeftTileX; iX < bottomRightTileX; iX++) {
-            if(thisZoomLevel != zoomlevel && !currentDimension.equals(dimension)) break;
+            if(thisZoomLevel != zoomlevel || !dimension.equals(viewedTileset)) break;
             for (int iZ = topLeftTileZ; iZ < bottomRightTileZ; iZ++) {
-                if(thisZoomLevel != zoomlevel && !currentDimension.equals(dimension)) break;
+                if(thisZoomLevel != zoomlevel || !dimension.equals(viewedTileset)) break;
                 
-                String thisDimension = dimension.equals("minecraft_terra2") && sp.useDarkTiles ? "minecraft_terra2_night" : dimension;
-                String url = String.format("%s%s/%d/%d_%d.png",
-                    sp.mapTileSource, thisDimension, renderZoom, iX, iZ);
+                String url = MapRenderUtils.getTileUrl(sp.mapTileSource, dimension, sp.useDarkTiles, renderZoom, iX, iZ);
                 
                 // Rely on TextureUtils to manage the cache and deduplicate pending fetches
                 TextureUtils.fetchRemoteTexture(url, (id) -> {});
@@ -240,14 +264,14 @@ public class FullScreenMap extends Screen {
     public ArrayList<ClaimMarkers> shownClaims = new ArrayList<ClaimMarkers>();
     public void resetClaims() {
         shownClaims = new ArrayList<ClaimMarkers>();
-        // skip claims when zoomed out too far
-        if (!sp.showClaims || zoomlevel < 8) {
+        // skip claims when zoomed out too far or outside Mondo
+        if (!sp.showClaims || zoomlevel < 8 || viewedTileset == null) {
             return;
         }
         int tilesize = 1 << (17 - zoomlevel);
         double scale = (double) minimapTileSize / tilesize;
         // use floor instead of (int) so negative coords don't round the wrong way
-        shownClaims = pfu.getClaimsInBounds(currentDimension, (int) Math.floor(x), (int) Math.floor(x + (this.width / scale)), (int) Math.floor(z),
+        shownClaims = pfu.getClaimsInBounds(viewedTileset, (int) Math.floor(x), (int) Math.floor(x + (this.width / scale)), (int) Math.floor(z),
                 (int) Math.floor(z + ((this.height - bottomMapOffset) / scale)));
     }
 
@@ -255,10 +279,15 @@ public class FullScreenMap extends Screen {
 
     private boolean isChangingFeatures = false;
     public void resetFeatures() {
+        if (viewedTileset == null) {
+            shownFeatures = new FeatureFetch[0];
+            recalculateNetworks();
+            return;
+        }
         int tilesize = 1 << (17 - zoomlevel);
         double scale = (double) minimapTileSize / tilesize;
         pfu.fetchFeaturesAsync(
-                currentDimension,
+                viewedTileset,
                 // floor to int so negative bounds stay accurate
                 (int) Math.floor(x),
                 (int) Math.floor(x + (this.width / scale)),
@@ -320,19 +349,6 @@ public class FullScreenMap extends Screen {
     String[] contextMenuValues = new String[contextMenuItems.size()];
     int bestContextMenuWidth = 0;
 
-    public String getOppositeDimension(String dimension) {
-        switch (dimension) {
-            case "minecraft_overworld":
-            case "minecraft_terra2":
-                // Terra2 doesn't have its own nether map, so link it to Nether coords at 1:8
-                return "minecraft_the_nether";
-            case "minecraft_the_nether":
-                return "minecraft_overworld";
-            default:
-                return null;
-        }
-    }
-
     @Override
     public boolean mouseReleased(MouseButtonEvent mbe) {
         isMouseDown = false;
@@ -357,7 +373,7 @@ public class FullScreenMap extends Screen {
                             mbe.y() > ((shownFeatures[i].z - z) * scale) - (minecraft.font.lineHeight / 2) &&
                             mbe.y() < ((shownFeatures[i].z - z) * scale) + (minecraft.font.lineHeight / 2)) {
                             if(mbe.hasControlDown()) {
-                                CompatUtils.setScreen(minecraft, new ChatScreen(String.format("%s: %d, %d in %s", shownFeatures[i].name, (int) shownFeatures[i].x, (int) shownFeatures[i].z, pfu.prettyDimensionName(currentDimension)), false));
+                                CompatUtils.setScreen(minecraft, new ChatScreen(String.format("%s: %d, %d in %s", shownFeatures[i].name, (int) shownFeatures[i].x, (int) shownFeatures[i].z, MapRenderUtils.prettyDimensionName(viewedWorld, viewedTileset != null ? MapRenderUtils.getDimensionType(viewedTileset) : MapRenderUtils.OVERWORLD)), false));
                             } else {
                                 LogUtils.debug("Feature clicked: " + shownFeatures[i].id);
                                 int index = i;
@@ -391,7 +407,7 @@ public class FullScreenMap extends Screen {
                         switch (shownFeatures[i].featureType) {
                             case "place":
                                 if(mbe.hasControlDown() && sp.showPlaces) {
-                                    CompatUtils.setScreen(minecraft, new ChatScreen(String.format("%s: %d, %d in %s", shownFeatures[i].name, (int) shownFeatures[i].x, (int) shownFeatures[i].z, pfu.prettyDimensionName(currentDimension)), false));
+                                    CompatUtils.setScreen(minecraft, new ChatScreen(String.format("%s: %d, %d in %s", shownFeatures[i].name, (int) shownFeatures[i].x, (int) shownFeatures[i].z, MapRenderUtils.prettyDimensionName(viewedWorld, viewedTileset != null ? MapRenderUtils.getDimensionType(viewedTileset) : MapRenderUtils.OVERWORLD)), false));
                                 } else if (sp.showPlaces) {
                                     pfu.fetchPlaceAsync(shownFeatures[index].id)
                                         .thenAccept(feature -> {
@@ -415,7 +431,7 @@ public class FullScreenMap extends Screen {
 
                             case "portal":
                                 if(mbe.hasControlDown()) {
-                                    CompatUtils.setScreen(minecraft, new ChatScreen(String.format("%s: %d, %d in %s", pfu.getPortalPrettyName(shownFeatures[i].type), (int) shownFeatures[i].x, (int) shownFeatures[i].z, pfu.prettyDimensionName(currentDimension)), false));
+                                    CompatUtils.setScreen(minecraft, new ChatScreen(String.format("%s: %d, %d in %s", pfu.getPortalPrettyName(shownFeatures[i].type), (int) shownFeatures[i].x, (int) shownFeatures[i].z, MapRenderUtils.prettyDimensionName(viewedWorld, viewedTileset != null ? MapRenderUtils.getDimensionType(viewedTileset) : MapRenderUtils.OVERWORLD)), false));
                                 }
                                 break;
                             default:
@@ -600,21 +616,23 @@ public class FullScreenMap extends Screen {
             contextMenuValues[0] = String.format("%d, %d", contextMenuWorldX, contextMenuWorldZ);
             contextMenuItems.set(0, "Copy: " + contextMenuValues[0]);
 
-            String oppositeDim = getOppositeDimension(currentDimension);
-            if (oppositeDim != null) {
-                double coordScale = currentDimension.equals("minecraft_the_nether") ? 8.0 : 1.0 / 8.0;
+            MapRenderUtils.DimensionConfig viewedDimension = MapRenderUtils.getDimensionConfig(viewedWorld, viewedTileset);
+            if (viewedDimension.linkedType() != null) {
+                MapRenderUtils.DimensionConfig linkedDimension = MapRenderUtils.getDimensionConfig(viewedWorld, viewedDimension.linkedType());
+                double coordScale = viewedDimension.scaleToOverworld() / linkedDimension.scaleToOverworld();
                 int linkedX = (int) Math.floor(contextMenuWorldX * coordScale);
                 int linkedZ = (int) Math.floor(contextMenuWorldZ * coordScale);
-                contextMenuValues[1] = String.format("%d, %d in %s", linkedX, linkedZ, pfu.prettyDimensionName(oppositeDim));
+                contextMenuValues[1] = String.format("%d, %d in %s", linkedX, linkedZ, MapRenderUtils.prettyDimensionName(viewedWorld, linkedDimension.type()));
                 contextMenuItems.set(1, "Copy: " + contextMenuValues[1]);
             } else {
                 contextMenuValues[1] = null;
                 contextMenuItems.set(1, "No linked dimension");
             }
 
-            contextMenuValues[2] = String.format("%d, %d in %s", contextMenuWorldX, contextMenuWorldZ, pfu.prettyDimensionName(currentDimension));
+            contextMenuValues[2] = String.format("%d, %d in %s", contextMenuWorldX, contextMenuWorldZ, MapRenderUtils.prettyDimensionName(viewedWorld, viewedDimension.type()));
             contextMenuItems.set(2, "Copy: " + contextMenuValues[2]);
-            contextMenuValues[3] = String.format("%s?x=%d&z=%d&dimension=%s", NetworkUtils.BASE_URL, contextMenuWorldX, contextMenuWorldZ, currentDimension);
+            // Guard against null tileset on unmapped dimensions so the URL omits "dimension=null"
+            contextMenuValues[3] = String.format("%s?x=%d&z=%d&dimension=%s", NetworkUtils.BASE_URL, contextMenuWorldX, contextMenuWorldZ, viewedTileset != null ? viewedTileset : MapRenderUtils.DEFAULT_TILESET);
 
             for (String item : contextMenuItems) {
                 bestContextMenuWidth = Math.max(bestContextMenuWidth, minecraft.font.width(item) + 8);
@@ -712,10 +730,13 @@ public class FullScreenMap extends Screen {
         int tilesize = 1 << (17 - zoomlevel);
         double scale = (double) minimapTileSize / tilesize;
 
-        transportNetwork.recalculate(allNetworks, currentDimension, zoomlevel, minimapTileSize, x, z, this.width, this.height - bottomMapOffset, "FullScreenMap");
+        transportNetwork.recalculate(allNetworks, viewedTileset, zoomlevel, minimapTileSize, x, z, this.width, this.height - bottomMapOffset, "FullScreenMap");
     }
 
-    public String currentDimension = getDimensionID();
+    public String viewedWorld = MapRenderUtils.WORLD_MONDO;
+    public String viewedTileset = MapRenderUtils.DEFAULT_TILESET;
+    private Button worldButton;
+    private Button dimensionButton;
 
     public boolean showFilters = false;
 
@@ -867,29 +888,37 @@ public class FullScreenMap extends Screen {
             double xOffsetFromTileStart = MapRenderUtils.worldToLocalTileCoordinate(worldLeft, renderTileSize);
             double zOffsetFromTileStart = MapRenderUtils.worldToLocalTileCoordinate(worldTop, renderTileSize);
             context.scissorStack.push(new ScreenRectangle(0, 0, this.width, this.height - bottomMapOffset));
-            for (int iX = topLeftTileX; iX < bottomRightTileX; iX++) {
-                for (int iZ = topLeftTileZ; iZ < bottomRightTileZ; iZ++) {
-                    String thisDimension = currentDimension.equals("minecraft_terra2") && sp.useDarkTiles ? "minecraft_terra2_night" : currentDimension;
-                    String url = String.format("%s%s/%d/%d_%d.png", sp.mapTileSource, thisDimension, renderZoom, iX, iZ);
-                    ResIdentifier tile = TextureUtils.getCachedTexture(url);
-                    if (tile == null)
-                        tile = TextureUtils.blurredTile;
-                    context.pose().pushMatrix();
-                    context.pose().translate(
-                            (float) ((topLeftX - (xOffsetFromTileStart * scale)) + // The top left GUI pos - how far
-                                                                                   // from the start of the tile
-                                    ((iX - topLeftTileX) * drawSize)), // + How many tiles along we are
-                            (float) ((topLeftZ - (zOffsetFromTileStart * scale)) + // All the same
-                                    ((iZ - topLeftTileZ) * drawSize)) // For the Z axis
-                    );
-                    context.blit(
-                            RenderPipelines.GUI_TEXTURED, tile.get(), // Render tile with the following x pos:
-                            0, 0,
-                            0, 0, // u/v
-                            drawSize, drawSize, // width/height
-                            drawSize, drawSize // texturewidth/textureheight
-                    );
-                    context.pose().popMatrix();
+            if (viewedTileset == null || MapRenderUtils.getWorldTilesets(viewedWorld).isEmpty()) {
+                GraphicsHelper.drawCenteredString(context, minecraft.font,
+                    Component.literal("No map tiles available for " + viewedWorld),
+                    this.width / 2, (this.height - bottomMapOffset) / 2 - 10, 0xFFFFFFFF);
+                GraphicsHelper.drawCenteredString(context, minecraft.font,
+                    Component.literal("Switch worlds or check back later!"),
+                    this.width / 2, (this.height - bottomMapOffset) / 2 + 6, 0xFFAAAAAA);
+            } else {
+                for (int iX = topLeftTileX; iX < bottomRightTileX; iX++) {
+                    for (int iZ = topLeftTileZ; iZ < bottomRightTileZ; iZ++) {
+                        String url = MapRenderUtils.getTileUrl(sp.mapTileSource, viewedTileset, sp.useDarkTiles, renderZoom, iX, iZ);
+                        ResIdentifier tile = TextureUtils.getCachedTexture(url);
+                        if (tile == null)
+                            tile = TextureUtils.blurredTile;
+                        context.pose().pushMatrix();
+                        context.pose().translate(
+                                (float) ((topLeftX - (xOffsetFromTileStart * scale)) + // The top left GUI pos - how far
+                                                                                       // from the start of the tile
+                                        ((iX - topLeftTileX) * drawSize)), // + How many tiles along we are
+                                (float) ((topLeftZ - (zOffsetFromTileStart * scale)) + // All the same
+                                        ((iZ - topLeftTileZ) * drawSize)) // For the Z axis
+                        );
+                        context.blit(
+                                RenderPipelines.GUI_TEXTURED, tile.get(), // Render tile with the following x pos:
+                                0, 0,
+                                0, 0, // u/v
+                                drawSize, drawSize, // width/height
+                                drawSize, drawSize // texturewidth/textureheight
+                        );
+                        context.pose().popMatrix();
+                    }
                 }
             }
 
@@ -1044,25 +1073,30 @@ public class FullScreenMap extends Screen {
             }
             if (sp.showPlayers) {
                 ArrayList<PlayerFetch> playersList = pfu.getPlayers();
+                String localPlayerName = minecraft.player != null ? minecraft.player.getGameProfile().name() : "";
+                PlayerFetch localPlayerFetch = null;
                 for (int i = 0; i < playersList.size(); i++) {
                     PlayerFetch player = playersList.get(i);
-                    if (minecraft.player.getName() == Component.literal(player.name))
+                    // Skip local player and render them directly from minecraft.player
+                    if (player.name != null && player.name.equalsIgnoreCase(localPlayerName)) {
+                        localPlayerFetch = player;
                         continue;
-                    // Calculate the player's Effective X/Z coordinates for the map's current dimension.
+                    }
+
+                    // Only render players who are in the world currently being viewed
+                    if (!viewedWorld.equals(MapRenderUtils.getWorldName(player.world)) || viewedTileset == null) {
+                        continue;
+                    }
+
+                    // Calculate the player's effective X,Z for the map's current dimension.
                     // This must be done BEFORE checking if they are within the screen bounds (worldLeft/worldRight),
                     // otherwise players in the Nether will be skipped when zoomed in on the Overworld.
-                    double effectiveX = player.x;
-                    double effectiveZ = player.z;
+                    double dimensionScale = MapRenderUtils.getDimensionScale(player.world, viewedTileset);
+                    if (dimensionScale <= 0.0) continue;
 
-                    if (!currentDimension.equals(player.world)) {
-                        if (currentDimension.equals("minecraft_overworld")) {
-                            effectiveX = player.x * 8;
-                            effectiveZ = player.z * 8;
-                        } else {
-                            effectiveX = player.x / 8;
-                            effectiveZ = player.z / 8;
-                        }
-                    }
+                    // dimensionScale is either ⅛ or 8 if standard overworld/nether
+                    double effectiveX = player.x * dimensionScale;
+                    double effectiveZ = player.z * dimensionScale;
 
                     if ((effectiveX > worldLeft && effectiveX < worldRight)
                             && (effectiveZ > worldTop && effectiveZ < worldBottom)) {
@@ -1074,20 +1108,16 @@ public class FullScreenMap extends Screen {
                         context.pose().rotate((float) Math.toRadians(player.yaw - 180));
                         context.pose().translate(-4, -4);
                         ResIdentifier playerMarkerChoice;
-                        if(minecraft.player.getName().equals(Component.literal(player.name))) {
-                            playerMarkerChoice = pfu.THIS_PLAYER;
-                        } else {
-                            switch (player.world) {
-                                case "minecraft_overworld":
-                                    playerMarkerChoice = pfu.OTHER_PLAYERS_OW;
-                                    break;
-                                case "minecraft_the_nether":
+                        switch (MapRenderUtils.getDimensionType(player.world)) {
+                            case MapRenderUtils.OVERWORLD:
+                                playerMarkerChoice = pfu.OTHER_PLAYERS_OW;
+                                break;
+                            case MapRenderUtils.NETHER:
                                 playerMarkerChoice = pfu.OTHER_PLAYERS_NETHER;
                                 break;
                             default:
                                 playerMarkerChoice = pfu.OTHER_PLAYERS_SOMEWHERE;
                                 break;
-                        }
                         }
                         context.blit(
                                 RenderPipelines.GUI_TEXTURED,
@@ -1099,6 +1129,41 @@ public class FullScreenMap extends Screen {
                                 && mouseX > offsetFromLeft - 4 && mouseX < offsetFromLeft + 4 && mouseY > offsetFromTop - 4
                                 && mouseY < offsetFromTop + 4) {
                             hoveredPlayer = player;
+                        }
+                    }
+                }
+
+                // Render local player directly from minecraft.player for smooth map movement
+                if (minecraft.player != null && minecraft.level != null && !MapRenderUtils.isInQueue()
+                        && viewedWorld.equals(MapRenderUtils.currentWorld) && viewedTileset != null) {
+                    String localDimensionPath = CompatUtils.getIdentifier(minecraft.level.dimension()).getPath();
+                    double myDimensionScale = MapRenderUtils.getDimensionScale(MapRenderUtils.currentWorld, localDimensionPath, viewedTileset);
+
+                    if (myDimensionScale > 0.0) {
+                        double myEffectiveX = minecraft.player.getX() * myDimensionScale;
+                        double myEffectiveZ = minecraft.player.getZ() * myDimensionScale;
+
+                        if ((myEffectiveX > worldLeft && myEffectiveX < worldRight)
+                                && (myEffectiveZ > worldTop && myEffectiveZ < worldBottom)) {
+                            context.pose().pushMatrix();
+                            float offsetFromLeft = (float) ((myEffectiveX - worldLeft) * scale);
+                            float offsetFromTop = (float) ((myEffectiveZ - worldTop) * scale);
+                            context.pose().translate(offsetFromLeft, offsetFromTop);
+                            context.pose().rotate((float) Math.toRadians(minecraft.player.getYRot() + 180f));
+                            context.pose().translate(-4, -4);
+                            context.blit(
+                                    RenderPipelines.GUI_TEXTURED,
+                                    pfu.THIS_PLAYER.get(),
+                                    0, 0, 0, 0, 8, 8, 8, 8);
+                            context.pose().popMatrix();
+
+                            if (!isMouseDown && !isCursorOverContextMenu(mouseX, mouseY)
+                                    && mouseX > offsetFromLeft - 4 && mouseX < offsetFromLeft + 4 && mouseY > offsetFromTop - 4
+                                    && mouseY < offsetFromTop + 4) {
+                                if (localPlayerFetch != null) {
+                                    hoveredPlayer = localPlayerFetch;
+                                }
+                            }
                         }
                     }
                 }
@@ -1246,33 +1311,44 @@ public class FullScreenMap extends Screen {
         super.removed();
     }
 
-    private static final String[] DIMENSION_CYCLE = {
-        "minecraft_overworld",
-        "minecraft_the_nether",
-        "minecraft_terra2"
-        // "minecraft_the_end" can be added here
-    };
-
-    private double getDimensionCoordinateScale(String dimension) {
-        // Defines the coordinate scale relative to the Overworld
-        return dimension.equals("minecraft_the_nether") ? 8.0 : 1.0;
-    }
-
-    private int getDimensionZoomOffset(String dimension) {
-        // Defines the base zoom offset relative to the Overworld
-        return dimension.equals("minecraft_the_nether") ? 3 : 0;
-    }
-
-    public String getDimensionID() {
-        if(Minecraft.getInstance().level == null) return "minecraft_overworld";
-        return "minecraft_" + CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath();
+    public void updateDimensionButtons() {
+        List<String> worldTilesets = MapRenderUtils.getWorldTilesets(viewedWorld);
+        boolean canSwitchDimensions = worldTilesets.size() > 1;
+        if (worldButton != null) {
+            worldButton.setMessage(Component.literal("World: " + viewedWorld).withStyle(Style.EMPTY.withHoverEvent(new HoverEvent.ShowText(Component.literal("Switch World")))));
+        }
+        if (dimensionButton != null) {
+            dimensionButton.active = canSwitchDimensions;
+            String dimensionLabel;
+            if (worldTilesets.isEmpty()) {
+                dimensionLabel = "None";
+            } else if (!canSwitchDimensions && viewedWorld.equals(MapRenderUtils.currentWorld) && minecraft.level != null) {
+                dimensionLabel = MapRenderUtils.prettyDimensionType(CompatUtils.getIdentifier(minecraft.level.dimension()).getPath());
+            } else {
+                dimensionLabel = MapRenderUtils.prettyDimensionType(viewedTileset);
+            }
+            dimensionButton.setMessage(Component.literal("Dimension: " + dimensionLabel).withStyle(Style.EMPTY.withHoverEvent(new HoverEvent.ShowText(Component.literal("Switch Dimension")))));
+        }
     }
 
     @Override
     protected void init() {
         isMouseDown = false;
         showFilters = false;
-        currentDimension = "minecraft_" + CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath();
+        if (!mapPositioned) {
+            if (MapRenderUtils.isInQueue()) {
+                // just show Mondo by default if in the queue
+                viewedWorld = MapRenderUtils.WORLD_MONDO;
+                viewedTileset = MapRenderUtils.DEFAULT_TILESET;
+            } else {
+                viewedWorld = MapRenderUtils.currentWorld;
+                viewedTileset = MapRenderUtils.getCurrentTileset();
+            }
+        } else if (viewedWorld.equals(MapRenderUtils.WORLD_CIELO) && !sp.enableCieloMap) {
+            viewedTileset = null;
+        } else if (viewedWorld.equals(MapRenderUtils.WORLD_CIELO) && viewedTileset == null && sp.enableCieloMap) {
+            viewedTileset = MapRenderUtils.getActiveTileset(MapRenderUtils.WORLD_CIELO, MapRenderUtils.OVERWORLD);
+        }
         Button filtersSave = Button.builder(Component.literal("Save"), (btn) -> {
             sp.saveSettings();
             btn.active = false;
@@ -1365,52 +1441,105 @@ public class FullScreenMap extends Screen {
             sponsorURLString = banner.link;
         });
 
-        Button dimensionButton = Button.builder(
-            Component.literal(pfu.prettyDimensionName(currentDimension)).withStyle(Style.EMPTY.withHoverEvent(new HoverEvent.ShowText(Component.literal("Switch Dimension")))),
+        int dimensionButtonWidth = minecraft.font.width("Dimension: Overworld") + 8;
+        int worldButtonWidth = minecraft.font.width("World: Terra2") + 8;
+        int maxButtonsWidth = Math.max(80, this.width - 209);
+        if (dimensionButtonWidth + worldButtonWidth > maxButtonsWidth) {
+            int totalWidth = dimensionButtonWidth + worldButtonWidth;
+            dimensionButtonWidth = (dimensionButtonWidth * maxButtonsWidth) / totalWidth;
+            worldButtonWidth = maxButtonsWidth - dimensionButtonWidth;
+        }
+        int dimensionButtonX = this.width - dimensionButtonWidth - 5;
+        int worldButtonX = dimensionButtonX - worldButtonWidth - 4;
+
+        worldButton = Button.builder(
+            Component.literal("World: " + viewedWorld).withStyle(
+                Style.EMPTY.withHoverEvent(new HoverEvent.ShowText(Component.literal("Switch World")))),
             (btn) -> {
-                String oldDimension = currentDimension;
-                
-                // Find next dimension in cycle
-                int nextIndex = 0;
-                for (int i = 0; i < DIMENSION_CYCLE.length; i++) {
-                    if (DIMENSION_CYCLE[i].equals(oldDimension)) {
-                        nextIndex = (i + 1) % DIMENSION_CYCLE.length;
+                String oldTileset = viewedTileset;
+
+                List<String> worldsWithMaps = MapRenderUtils.getMappableWorlds();
+                if (worldsWithMaps.isEmpty()) return;
+                int nextWorldIndex = 0;
+                for (int i = 0; i < worldsWithMaps.size(); i++) {
+                    if (worldsWithMaps.get(i).equals(viewedWorld)) {
+                        nextWorldIndex = (i + 1) % worldsWithMaps.size();
                         break;
                     }
                 }
-                currentDimension = DIMENSION_CYCLE[nextIndex];
-                btn.setMessage(Component.literal(pfu.prettyDimensionName(currentDimension)));
+                viewedWorld = worldsWithMaps.get(nextWorldIndex);
+                List<String> worldTilesets = MapRenderUtils.getWorldTilesets(viewedWorld);
+                viewedTileset = worldTilesets.isEmpty() ? null : worldTilesets.get(0);
+                updateDimensionButtons();
 
-                double coordScale = getDimensionCoordinateScale(oldDimension) / getDimensionCoordinateScale(currentDimension);
-                int zoomDelta = getDimensionZoomOffset(currentDimension) - getDimensionZoomOffset(oldDimension);
+                // Switching worlds doesn't project coordinates
+                if (viewedTileset != null && oldTileset != null) {
+                    int zoomDelta = MapRenderUtils.getDimensionZoomOffset(viewedTileset) - MapRenderUtils.getDimensionZoomOffset(oldTileset);
+                    if (zoomDelta != 0) {
+                        changeMapScale(zoomDelta, 1.0);
+                    }
+                }
+
+                clearHoverState();
+                onMouseMove(x, z);
+                resetClaims();
+                resetFeatures();
+            }
+        ).bounds(worldButtonX, this.height - 26, worldButtonWidth, 20).build();
+        this.addRenderableWidget(worldButton);
+
+        dimensionButton = Button.builder(
+            Component.literal("Dimension: " + MapRenderUtils.prettyDimensionType(viewedTileset)).withStyle(
+                Style.EMPTY.withHoverEvent(new HoverEvent.ShowText(Component.literal("Switch Dimension")))),
+            (btn) -> {
+                List<String> worldTilesets = MapRenderUtils.getWorldTilesets(viewedWorld);
+                if (worldTilesets.size() <= 1) return;
+
+                String oldTileset = viewedTileset;
+
+                // Find next dimension in cycle
+                int nextIndex = 0;
+                for (int i = 0; i < worldTilesets.size(); i++) {
+                    if (worldTilesets.get(i).equals(oldTileset)) {
+                        nextIndex = (i + 1) % worldTilesets.size();
+                        break;
+                    }
+                }
+                viewedTileset = worldTilesets.get(nextIndex);
+                updateDimensionButtons();
+
+                double coordScale = MapRenderUtils.getDimensionScale(oldTileset, viewedTileset);
+                int zoomDelta = MapRenderUtils.getDimensionZoomOffset(viewedTileset) - MapRenderUtils.getDimensionZoomOffset(oldTileset);
 
                 if (coordScale != 1.0 || zoomDelta != 0) {
                     // Shifting zoom by 3 steps exactly matches an 8x coordinate scale (2^3 = 8)
                     changeMapScale(zoomDelta, coordScale);
                 }
 
+                clearHoverState();
                 onMouseMove(x, z);
+                resetClaims();
                 resetFeatures();
             }
-        ).bounds(
-            this.width 
-            - minecraft.font.width("Overworld") 
-            - 10, this.height - 26, minecraft.font.width("Overworld") + 5, 20).build();
+        ).bounds(dimensionButtonX, this.height - 26, dimensionButtonWidth, 20).build();
         this.addRenderableWidget(dimensionButton);
+        updateDimensionButtons();
 
         Button goToMe = Button.builder(Component.literal(""), (btn) -> {
             navToPlayer(true);
         }).tooltip(Tooltip.create(Component.literal("Go to Current Location"))).bounds(this.width - 25, this.height - bottomMapOffset - 25, 20, 20).build();
         this.addRenderableWidget(goToMe);
+        goToMe.active = !MapRenderUtils.isInQueue() && MapRenderUtils.getCurrentTileset() != null;
 
         if (!mapPositioned) {
-            if (sp.bigMapPos == BigMapPos.CENTRE_ON_SPAWN) {
-                navToCoords(0, 0, false);
-            } else if (sp.bigMapPos == BigMapPos.CENTRE_ON_PLAYER) {
+            boolean canCentreOnPlayer = sp.bigMapPos == BigMapPos.CENTRE_ON_PLAYER
+                && !MapRenderUtils.isInQueue()
+                && MapRenderUtils.getCurrentTileset() != null;
+
+            if (canCentreOnPlayer) {
                 navToPlayer(false);
             } else {
-                onMouseMove(x, z);
-                resetFeatures();
+                navToCoords(0, 0, false);
             }
             mapPositioned = true;
         } else {

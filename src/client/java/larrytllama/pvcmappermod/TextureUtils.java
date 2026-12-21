@@ -119,6 +119,12 @@ public class TextureUtils {
             return;
         }
 
+        Long failedTime = failedFetches.get(urlString);
+        if (failedTime != null && (System.currentTimeMillis() - failedTime < 10000)) {
+            callback.accept(blurredTile);
+            return;
+        }
+
         if (pendingFetches.putIfAbsent(urlString, Boolean.TRUE) != null) {
             callback.accept(blurredTile);
             return;

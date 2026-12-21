@@ -136,32 +136,13 @@ public class DirectionsProvider {
     String directionInstruction = "";
     int directionDistance = 0;
 
-    String getCurrentDimension() {
-        String dimension = "minecraft_" + CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath();
-        if(this.minimap != null && this.minimap.isInTerra2 && dimension.equals("minecraft_overworld")) return "minecraft_terra2";
-        return dimension;
-    }
-
-    String dimensionToPrettyName(String dim) {
-        switch (dim) {
-            case "minecraft_overworld":
-                return "Mondo Overworld";
-            case "minecraft_terra2":
-                return "Terra2 Overworld";
-            case "minecraft_the_nether":
-                return "Mondo Nether";
-            default:
-                return "Unknown World";
-        }
-    }
-
     void getAngleChangeInPath(int index) {
         if(index == currentPath.length) return; // We have arrived!
 
-        if(!currentPath[index+1].data.dimension.equals(getCurrentDimension())) { // Switch dimension
+        if(!currentPath[index+1].data.dimension.equals(MapRenderUtils.getCurrentTileset())) { // Switch dimension
             // Go to <new dimension>
             directionArrow = "🌌";
-            directionInstruction = "Switch to " + dimensionToPrettyName(currentPath[index+1].data.dimension);
+            directionInstruction = "Switch to " + MapRenderUtils.prettyDimensionName(currentPath[index+1].data.dimension);
             waitingForDimensionChange = true;
             return;
         } else {

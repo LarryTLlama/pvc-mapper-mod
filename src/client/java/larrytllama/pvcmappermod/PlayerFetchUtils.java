@@ -197,88 +197,59 @@ public class PlayerFetchUtils {
 
     public ArrayList<ClaimMarkers> getClaimsInBounds(String dimension, int minX, int maxX, int minZ, int maxZ) {
         ArrayList<ClaimMarkers> claimsInBounds = new ArrayList<ClaimMarkers>();
-        if(dimension.equals("minecraft_overworld")) {
-            if (claimsList == null) return claimsInBounds;
-            for (int i = 0; i < claimsList.markers.length; i++) {
-                if (claimsList.markers[i].points == null) continue;
-                if (claimsList.markers[i].type.equals("rectangle")) {
-                    for (int i2 = 0; i2 < claimsList.markers[i].points.length; i2++) {
-                        if (claimsList.markers[i].points[i2].x > minX &&
-                                claimsList.markers[i].points[i2].x < maxX &&
-                                claimsList.markers[i].points[i2].z > minZ &&
-                                claimsList.markers[i].points[i2].z < maxZ) {
-                                    claimsInBounds.add(claimsList.markers[i]);
-                                    break;
-                                }
-                    }
-                } else if(claimsList.markers[i].type.equals("polygon")) {
-                    for (int i2 = 0; i2 < claimsList.markers[i].polygonPoints.length; i2++) {
-                        for (int i3 = 0; i3 < claimsList.markers[i].polygonPoints[i2].length; i3++) {
-                        if (claimsList.markers[i].polygonPoints[i2][i3].x > minX &&
-                                claimsList.markers[i].polygonPoints[i2][i3].x < maxX &&
-                                claimsList.markers[i].polygonPoints[i2][i3].z > minZ &&
-                                claimsList.markers[i].polygonPoints[i2][i3].z < maxZ) {
-                                    claimsInBounds.add(claimsList.markers[i]);
-                                    break;
-                                }
-                        }
-                    }
-                } else {
-                    LogUtils.warn("Unknown claim type: " + claimsList.markers[i].type);
-                }
-            }
-        } else if(dimension.equals("minecraft_the_nether")) {
-            if (netherClaimsList == null) { 
+        if (dimension == null || !MapRenderUtils.getWorldName(dimension).equals(MapRenderUtils.WORLD_MONDO)) {
+            return claimsInBounds;
+        }
+
+        String dimensionType = MapRenderUtils.getDimensionType(dimension);
+        ClaimFetch dimensionClaims = null;
+        if (dimensionType.equals(MapRenderUtils.OVERWORLD)) {
+            dimensionClaims = claimsList;
+        } else if (dimensionType.equals(MapRenderUtils.NETHER)) {
+            dimensionClaims = netherClaimsList;
+            if (dimensionClaims == null) {
                 LogUtils.debug("No nether claims! :O");
-                return claimsInBounds;
-            }
-            for (int i = 0; i < netherClaimsList.markers.length; i++) {
-                if (netherClaimsList.markers[i].points == null) continue;
-                if (netherClaimsList.markers[i].type.equals("rectangle")) {
-                    for (int i2 = 0; i2 < netherClaimsList.markers[i].points.length; i2++) {
-                        if (netherClaimsList.markers[i].points[i2].x > minX &&
-                                netherClaimsList.markers[i].points[i2].x < maxX &&
-                                netherClaimsList.markers[i].points[i2].z > minZ &&
-                                netherClaimsList.markers[i].points[i2].z < maxZ) {
-                                    claimsInBounds.add(netherClaimsList.markers[i]);
-                                    break;
-                                }
-                    }
-                } else if(netherClaimsList.markers[i].type.equals("polygon")) {
-                    for (int i2 = 0; i2 < netherClaimsList.markers[i].polygonPoints.length; i2++) {
-                        for (int i3 = 0; i3 < netherClaimsList.markers[i].polygonPoints[i2].length; i3++) {
-                        if (netherClaimsList.markers[i].polygonPoints[i2][i3].x > minX &&
-                                netherClaimsList.markers[i].polygonPoints[i2][i3].x < maxX &&
-                                netherClaimsList.markers[i].polygonPoints[i2][i3].z > minZ &&
-                                netherClaimsList.markers[i].polygonPoints[i2][i3].z < maxZ) {
-                                    claimsInBounds.add(netherClaimsList.markers[i]);
-                                    break;
-                                }
-                        }
-                    }
-                } else {
-                    LogUtils.warn("Unknown claim type: " + netherClaimsList.markers[i].type);
-                }
             }
         } else {
-            LogUtils.warn("Unknown claimed dimension: " + dimension);
+            LogUtils.debug("No claims to list for " + MapRenderUtils.getWorldName(dimension) + " dimension: " + dimension);
+        }
+
+        if (dimensionClaims == null || dimensionClaims.markers == null) return claimsInBounds;
+
+        for (int i = 0; i < dimensionClaims.markers.length; i++) {
+            ClaimMarkers marker = dimensionClaims.markers[i];
+            if (marker.points == null) continue;
+            if (marker.type.equals("rectangle")) {
+                for (int i2 = 0; i2 < marker.points.length; i2++) {
+                    if (marker.points[i2].x > minX &&
+                            marker.points[i2].x < maxX &&
+                            marker.points[i2].z > minZ &&
+                            marker.points[i2].z < maxZ) {
+                        claimsInBounds.add(marker);
+                        break;
+                    }
+                }
+            } else if (marker.type.equals("polygon")) {
+                for (int i2 = 0; i2 < marker.polygonPoints.length; i2++) {
+                    for (int i3 = 0; i3 < marker.polygonPoints[i2].length; i3++) {
+                        if (marker.polygonPoints[i2][i3].x > minX &&
+                                marker.polygonPoints[i2][i3].x < maxX &&
+                                marker.polygonPoints[i2][i3].z > minZ &&
+                                marker.polygonPoints[i2][i3].z < maxZ) {
+                            claimsInBounds.add(marker);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                LogUtils.warn("Unknown claim type: " + marker.type);
+            }
         }
         return claimsInBounds;
     }
 
     public String prettyDimensionName(String dimension) {
-        switch (dimension) {
-            case "minecraft_overworld":
-                return "Overworld";
-            case "minecraft_the_nether":
-                return "Nether";
-            case "minecraft_the_end":
-                return "End";
-            case "minecraft_terra2":
-                return "Terra2";
-            default:
-                return "Unknown World";
-        }
+        return MapRenderUtils.prettyDimensionName(dimension);
     }
 
     public void fetchClaims() {
@@ -611,7 +582,7 @@ public class PlayerFetchUtils {
 
     public CompletableFuture<SmallPlace> fetchNearestNetherPortal(int x, int z, String dimension) {
         try {
-            if(dimension == null) dimension = "minecraft_" + CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath();
+            if(dimension == null) dimension = MapRenderUtils.getCurrentTileset();
             // I should prob change the error-case to be something that isn't 0.
             // But then again, there's a portal *right* there.
             // You'd need to be dumb to need to use the command there
