@@ -195,29 +195,6 @@ public class Minimap {
     public static final ResIdentifier LOCATOR_DOT = ResIdentifier.of("minecraft",
             "textures/gui/sprites/hud/locator_bar_dot/default_1.png");
 
-    public String prettyDimensionName(String dimension) {
-        switch (dimension) {
-            case "minecraft_overworld":
-                return "Overworld";
-            case "minecraft_the_nether":
-                return "Nether";
-            case "minecraft_the_end":
-                return "End";
-            case "minecraft_terra2":
-                return "Terra2";
-            default:
-                return "Unknown World";
-        }
-    }
-
-    public String getDimensionNID() {
-        String dimension = "minecraft_" + CompatUtils.getIdentifier(Minecraft.getInstance().level.dimension()).getPath();
-        if(isInTerra2 && dimension.equals("minecraft_overworld")) return "minecraft_terra2";
-        else if(isInTerra2) return "minecraft_unknown_world";
-        else if(isInQueue) return "minecraft_unknown_world";
-        return dimension;
-    }
-
     private void renderMinimapTooltip(/*? if <26.1 {*/GuiGraphics/*?} else {*//*GuiGraphicsExtractor*//*?}*/ context, @Nullable List<String> text) {
         List<String> tooltipText = text == null
                 ? List.of("Move your mouse over an icon on\n the map to see more details!")
@@ -295,8 +272,6 @@ public class Minimap {
         lastTileZ = Integer.MIN_VALUE;
     }
 
-    public boolean isInTerra2 = false;
-    public boolean isInQueue = true;
     public boolean isLoadingIn = true;
     public String[] spinnerParts = {" |", "/", "-", "\\", " |", "/", "-", "\\"};
     private int spinnerPart = 0;
@@ -354,11 +329,14 @@ public class Minimap {
         int tilesize = 1 << (17 - zoomlevel);
         double scale = (double) BASE_TILE_SIZE / tilesize;
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) return;
-        double x = mc.player.getBlockX() - ((minimapTileSize / 2.0) / scale);
-        double z = mc.player.getBlockZ() - ((minimapTileSize / 2.0) / scale);
+        String currentTileset = MapRenderUtils.getCurrentTileset();
+        if (mc.player == null || currentTileset == null) return;
+        String currentDimensionPath = mc.level != null ? CompatUtils.getIdentifier(mc.level.dimension()).getPath() : MapRenderUtils.OVERWORLD;
+        double dimensionScale = MapRenderUtils.getDimensionScale(MapRenderUtils.currentWorld, currentDimensionPath, currentTileset);
+        double x = (mc.player.getX() * dimensionScale) - ((minimapTileSize / 2.0) / scale);
+        double z = (mc.player.getZ() * dimensionScale) - ((minimapTileSize / 2.0) / scale);
 
-        transportNetwork.recalculate(allNetworks, getDimensionNID(), zoomlevel, BASE_TILE_SIZE, x, z, minimapTileSize, minimapTileSize, "Minimap");
+        transportNetwork.recalculate(allNetworks, currentTileset, zoomlevel, BASE_TILE_SIZE, x, z, minimapTileSize, minimapTileSize, "Minimap");
     }
 
     private float tickAccumulator = 0f; // Track ticks for stuff
@@ -367,13 +345,11 @@ public class Minimap {
     int lastZ = 0;
 
     public boolean playerInCoords(int x1, int z1, int x2, int z2, String dimension, int x, int z) {
-        if(dimension.equals(this.getDimensionNID())) {
-            return x1 < x && x2 > x && z1 < z && z2 > z;
-        } else if(this.getDimensionNID().equals("minecraft_overworld")) {
-            return x1 < x*8 && x2 > x*8 && z1 < z*8 && z2 > z*8;
-        } else {
-            return x1 < x/8 && x2 > x/8 && z1 < z/8 && z2 > z/8;
-        }
+        double scale = MapRenderUtils.getDimensionScale(dimension, MapRenderUtils.getCurrentTileset());
+        if (scale <= 0.0) return false;
+        double mappedX = x * scale;
+        double mappedZ = z * scale;
+        return x1 < mappedX && x2 > mappedX && z1 < mappedZ && z2 > mappedZ;
     }
 
     public void render(/*? if <26.1 {*/GuiGraphics/*?} else {*//*GuiGraphicsExtractor*//*?}*/ context, DeltaTracker tickCounter) {
@@ -420,7 +396,7 @@ public class Minimap {
             return;
         }
 
-        if(isInQueue) {
+        if(MapRenderUtils.isInQueue()) {
             Font font = Minecraft.getInstance().font;
             // don't let the text bust out of the tiny box if its < 80px
             float textScale = minimapTileSize < 80 ? 0.75f : 1.0f;
@@ -442,7 +418,8 @@ public class Minimap {
             return;
         }
 
-        if(getDimensionNID() == "minecraft_unknown_world") {
+        String currentTileset = MapRenderUtils.getCurrentTileset();
+        if(currentTileset == null) {
             Font font = Minecraft.getInstance().font;
             GraphicsHelper.drawCenteredString(context, font, Component.literal("No map tiles"), topLeftX + (minimapTileSize/ 2), topLeftZ, 0xFFFFFFFF);
             GraphicsHelper.drawCenteredString(context, font, Component.literal("available for"), topLeftX + (minimapTileSize/ 2), topLeftZ + font.lineHeight, 0xFFFFFFFF);
@@ -454,14 +431,16 @@ public class Minimap {
             return;
         }
 
-        if(!this.lastDimension.equals(getDimensionNID())) {
-            this.lastDimension = getDimensionNID();
+        if(!this.lastDimension.equals(currentTileset)) {
+            this.lastDimension = currentTileset;
             resetTileImageCache();
         }
         boolean tooltipApplied = false;
         Minecraft mc = Minecraft.getInstance();
-        double x = mc.player.getBlockX();
-        double z = mc.player.getBlockZ();
+        String currentDimensionPath = mc.level != null ? CompatUtils.getIdentifier(mc.level.dimension()).getPath() : MapRenderUtils.OVERWORLD;
+        double dimensionScale = MapRenderUtils.getDimensionScale(MapRenderUtils.currentWorld, currentDimensionPath, currentTileset);
+        double x = mc.player.getX() * dimensionScale;
+        double z = mc.player.getZ() * dimensionScale;
         // Calculate tile size from zoom
         int renderZoom = Math.min(8, zoomlevel);
         int renderTileSize = 1 << (17 - renderZoom);
@@ -477,10 +456,10 @@ public class Minimap {
         // Figure out which tiles to draw based on viewport bounds
         // If I'm stood at 0, 0 this tile will be -1_-1.png and be shifted by half the map box
         // If I'm stood at 256, 256 this tile will be 0_0.png and align with the top-left
-        int topLeftTileX = (int) Math.floor(worldLeft / (double) renderTileSize);
-        int topLeftTileZ = (int) Math.floor(worldTop / (double) renderTileSize);
-        int bottomRightTileX = (int) Math.floor(worldRight / (double) renderTileSize) + 1;
-        int bottomRightTileZ = (int) Math.floor(worldBottom / (double) renderTileSize) + 1;
+        int topLeftTileX = MapRenderUtils.worldToTileCoordinate(worldLeft, renderTileSize);
+        int topLeftTileZ = MapRenderUtils.worldToTileCoordinate(worldTop, renderTileSize);
+        int bottomRightTileX = MapRenderUtils.worldToTileCoordinate(worldRight, renderTileSize) + 1;
+        int bottomRightTileZ = MapRenderUtils.worldToTileCoordinate(worldBottom, renderTileSize) + 1;
 
         // Save ourselves requesting content we already have.
         if (this.lastTileX != topLeftTileX || this.lastTileZ != topLeftTileZ) {
@@ -496,7 +475,7 @@ public class Minimap {
             try {
                 java.net.http.HttpRequest request = java.net.http.HttpRequest.newBuilder()
                     .uri(new URI(String.format("%s/fetch/places/%s/%d/%d/%d/%d", NetworkUtils.API_V1,
-                        getDimensionNID(), minx, maxx, minz, maxz)))
+                        currentTileset, minx, maxx, minz, maxz)))
                     .GET().build();
                 NetworkUtils.HTTP_CLIENT.sendAsync(request, java.net.http.HttpResponse.BodyHandlers.ofString())
                     .thenAccept(response -> {
@@ -518,16 +497,14 @@ public class Minimap {
             hasNotBeenInitialisedYet = false;
         }
 
-        double xOffsetFromTileStart = worldLeft - ((double) topLeftTileX * renderTileSize);
-        double zOffsetFromTileStart = worldTop - ((double) topLeftTileZ * renderTileSize);
+        double xOffsetFromTileStart = MapRenderUtils.worldToLocalTileCoordinate(worldLeft, renderTileSize);
+        double zOffsetFromTileStart = MapRenderUtils.worldToLocalTileCoordinate(worldTop, renderTileSize);
 
         context.enableScissor(topLeftX, topLeftZ, topLeftX + minimapTileSize, topLeftZ + minimapTileSize);
         // Draw each tile to be visible
         for (int iX = topLeftTileX; iX < bottomRightTileX; iX++) {
             for (int iZ = topLeftTileZ; iZ < bottomRightTileZ; iZ++) {
-                String thisDimension = getDimensionNID().equals("minecraft_terra2") && sp.useDarkTiles ? "minecraft_terra2_night" : getDimensionNID();
-                String url = String.format("%s%s/%d/%d_%d.png",
-                        sp.mapTileSource, thisDimension, renderZoom, iX, iZ);
+                String url = MapRenderUtils.getTileUrl(sp.mapTileSource, currentTileset, sp.useDarkTiles, renderZoom, iX, iZ);
                 ResIdentifier tile = TextureUtils.getCachedTexture(url);
                 if (tile == null) {
                     TextureUtils.fetchImmediateRemoteTexture(url, (id) -> {});
@@ -639,7 +616,7 @@ public class Minimap {
                                     List.of(
                                             String.format("%s (P%d): Type: %s", place.name, place.id, place.type),
                                             String.format("%s, %s in %s", place.x, place.z,
-                                                    prettyDimensionName(place.dimension))));
+                                                    MapRenderUtils.prettyDimensionName(place.dimension))));
                         }
                     }
                 }
@@ -657,35 +634,21 @@ public class Minimap {
                 // If player isn't in our space, ignore
                 if (playerInCoords(minX, minZ, maxX, maxZ, player.world, player.x, player.z)) {
                     // Draw their marker - Sort rotation
-                    double offsetFromPlayerX;
-                    double offsetFromPlayerZ;
+                    double playerDimensionScale = MapRenderUtils.getDimensionScale(player.world, currentTileset);
+                    if (playerDimensionScale <= 0.0) continue;
+                    double offsetFromPlayerX = (x - (player.x * playerDimensionScale)) * scale;
+                    double offsetFromPlayerZ = (z - (player.z * playerDimensionScale)) * scale;
                     context.pose().pushMatrix();
-                    
+
                     ResIdentifier playerMarkerChoice;
-                    switch (player.world) {
-                        case "minecraft_overworld":
-                            if(getDimensionNID().equals("minecraft_overworld")) {
-                                offsetFromPlayerX = (x - player.x) * scale;
-                                offsetFromPlayerZ = (z - player.z) * scale;
-                            } else {
-                                offsetFromPlayerX = (x - (player.x/8)) * scale;
-                                offsetFromPlayerZ = (z - (player.z/8)) * scale;
-                            }
+                    switch (MapRenderUtils.getDimensionType(player.world)) {
+                        case MapRenderUtils.OVERWORLD:
                             playerMarkerChoice = OTHER_PLAYERS_OW;
                             break;
-                        case "minecraft_the_nether":
-                            if(getDimensionNID().equals("minecraft_overworld")) {
-                                offsetFromPlayerX = (x - (player.x*8)) * scale;
-                                offsetFromPlayerZ = (z - (player.z*8)) * scale;
-                            } else {
-                                offsetFromPlayerX = (x - player.x) * scale;
-                                offsetFromPlayerZ = (z - player.z) * scale;
-                            }
+                        case MapRenderUtils.NETHER:
                             playerMarkerChoice = OTHER_PLAYERS_NETHER;
                             break;
                         default:
-                            offsetFromPlayerX = (x - player.x) * scale;
-                            offsetFromPlayerZ = (z - player.z) * scale;
                             playerMarkerChoice = OTHER_PLAYERS_SOMEWHERE;
                             break;
                     }
@@ -713,7 +676,7 @@ public class Minimap {
                             renderMinimapTooltipPlayer(context,
                                 List.of(
                                     player.name,
-                                    String.format("%d, %d, %d in %s", player.x, player.y, player.z, prettyDimensionName(player.world)),
+                                    String.format("%d, %d, %d in %s", player.x, player.y, player.z, MapRenderUtils.prettyDimensionName(player.world)),
                                     String.format("Health: %.1f, Armor: %.1f", player.health, player.armor),
                                     player.afksince != null && 
                                         ((Instant.now().toEpochMilli() - Instant.parse(player.afksince).toEpochMilli()) / 60000) > 2 
